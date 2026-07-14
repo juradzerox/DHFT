@@ -393,7 +393,7 @@ func serveChunk(w io.Writer, root string, cmd Command, stats *TransferStats) {
 		_ = writeJSON(w, Response{OK: false, Error: "bad chunk range"})
 		return
 	}
-	full, err := safeJoin(root, cmd.Path)
+	full, err := safeJoinNoSymlink(root, cmd.Path)
 	if err != nil {
 		_ = writeJSON(w, Response{OK: false, Error: err.Error()})
 		return
@@ -433,7 +433,7 @@ func serveChunk(w io.Writer, root string, cmd Command, stats *TransferStats) {
 }
 
 func serveMD5(w io.Writer, root string, cmd Command, stats *TransferStats) {
-	full, err := safeJoin(root, cmd.Path)
+	full, err := safeJoinNoSymlink(root, cmd.Path)
 	if err != nil {
 		_ = writeJSON(w, Response{OK: false, Error: err.Error()})
 		return
@@ -1134,6 +1134,33 @@ func copyFileRangeToNetwork(w io.Writer, f *os.File, length int64, stats *Transf
 		}
 	}
 	return nil
+}
+
+func safeJoinNoSymlink(root, relSlash string) (string, error) {
+	full, err := safeJoin(root, relSlash)
+	if err != nil {
+		return "", err
+	}
+
+	rootAbs, err := filepath.Abs(root)
+	if err != nil {
+		return "", err
+	}
+	slashPath := filepath.ToSlash(relSlash)
+	clean := strings.TrimPrefix(path.Clean("/"+slashPath), "/")
+	current := rootAbs
+	for _, part := range strings.Split(clean, "/") {
+		current = filepath.Join(current, filepath.FromSlash(part))
+		info, err := os.Lstat(current)
+		if err != nil {
+			return "", err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "", errors.New("symlinks are not allowed")
+		}
+	}
+
+	return full, nil
 }
 
 func safeJoin(root, relSlash string) (string, error) {

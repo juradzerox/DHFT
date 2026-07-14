@@ -231,6 +231,39 @@ func TestChunkProtocolValidation(t *testing.T) {
 	}
 }
 
+func TestServerRejectsSymlinkPaths(t *testing.T) {
+	source := t.TempDir()
+	outside := t.TempDir()
+	mustWriteFile(t, filepath.Join(source, "file.txt"), []byte("public"))
+	mustWriteFile(t, filepath.Join(outside, "secret.txt"), []byte("outside secret"))
+	if err := os.Symlink(outside, filepath.Join(source, "link")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	uploader := startTestUploader(t, source, "secret")
+	cfg := testClientConfig(uploader.addr, t.TempDir())
+
+	for _, cmd := range []Command{
+		{Op: "md5", Token: cfg.Token, Path: "link/secret.txt"},
+		{Op: "chunk", Token: cfg.Token, Path: "link/secret.txt", Offset: 0, Length: 1},
+	} {
+		conn, reader, err := openCommand(context.Background(), cfg, cmd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := readResponseLine(reader)
+		_ = conn.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.OK {
+			t.Fatalf("expected symlink path command %+v to fail, got %+v", cmd, resp)
+		}
+		if !strings.Contains(resp.Error, "symlink") {
+			t.Fatalf("symlink path command error = %q, want symlink rejection", resp.Error)
+		}
+	}
+}
+
 func TestRemoteMD5MatchesLocalMD5(t *testing.T) {
 	source := t.TempDir()
 	filePath := filepath.Join(source, "file.bin")
