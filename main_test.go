@@ -630,6 +630,35 @@ func startTestUploader(t *testing.T, source, token string) testUploader {
 	return testUploader{addr: ln.Addr().String(), stats: stats}
 }
 
+func TestHandleServerConnRejectsOversizedCommandBeforeAuth(t *testing.T) {
+	server, client := net.Pipe()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		handleServerConn(server, ServerConfig{Token: "secret", Stats: &TransferStats{}})
+	}()
+
+	writeErr := make(chan error, 1)
+	go func() {
+		_, err := client.Write(bytes.Repeat([]byte("a"), maxServerCommandLineBytes+1))
+		writeErr <- err
+	}()
+
+	var resp Response
+	if err := json.NewDecoder(client).Decode(&resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if resp.OK || resp.Error != "command too large" {
+		t.Fatalf("response = %+v, want command too large error", resp)
+	}
+
+	if err := <-writeErr; err != nil {
+		t.Fatalf("write oversized command: %v", err)
+	}
+	_ = client.Close()
+	<-done
+}
+
 func testClientConfig(addr, dest string) ClientConfig {
 	return ClientConfig{
 		Addr:        addr,

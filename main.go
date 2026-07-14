@@ -25,10 +25,13 @@ import (
 )
 
 const (
-	protocolName    = "dhft/1"
-	stateVersion    = 1
-	defaultPort     = "9811"
-	defaultChunkStr = "64M"
+	protocolName              = "dhft/1"
+	stateVersion              = 1
+	defaultPort               = "9811"
+	defaultChunkStr           = "64M"
+	maxServerConnections      = 128
+	maxServerCommandLineBytes = 64 * 1024
+	serverCommandReadTimeout  = 5 * time.Second
 )
 
 type Command struct {
@@ -276,12 +279,21 @@ func runServer(args []string) error {
 	if cfg.Dashboard {
 		go (&ServerDashboard{stats: stats, start: time.Now()}).Run()
 	}
+	connSlots := make(chan struct{}, maxServerConnections)
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
 			return err
 		}
-		go handleServerConn(conn, cfg)
+		select {
+		case connSlots <- struct{}{}:
+			go func() {
+				defer func() { <-connSlots }()
+				handleServerConn(conn, cfg)
+			}()
+		default:
+			_ = conn.Close()
+		}
 	}
 }
 
@@ -289,9 +301,11 @@ func handleServerConn(conn net.Conn, cfg ServerConfig) {
 	defer conn.Close()
 	prepareTCP(conn)
 
-	reader := bufio.NewReaderSize(conn, 1024*1024)
-	line, err := reader.ReadBytes('\n')
+	line, err := readServerCommandLine(conn)
 	if err != nil {
+		if errors.Is(err, errServerCommandTooLarge) {
+			writeJSON(conn, Response{OK: false, Error: "command too large"})
+		}
 		return
 	}
 	cfg.Stats.AddDownload(int64(len(line)))
@@ -316,6 +330,26 @@ func handleServerConn(conn net.Conn, cfg ServerConfig) {
 	default:
 		writeJSON(conn, Response{OK: false, Error: "unknown operation"})
 	}
+}
+
+var errServerCommandTooLarge = errors.New("server command line too large")
+
+func readServerCommandLine(conn net.Conn) ([]byte, error) {
+	if err := conn.SetReadDeadline(time.Now().Add(serverCommandReadTimeout)); err != nil {
+		return nil, err
+	}
+	defer conn.SetReadDeadline(time.Time{})
+
+	limited := &io.LimitedReader{R: conn, N: maxServerCommandLineBytes + 1}
+	reader := bufio.NewReaderSize(limited, 4096)
+	line, err := reader.ReadBytes('\n')
+	if len(line) > maxServerCommandLineBytes {
+		return nil, errServerCommandTooLarge
+	}
+	if err != nil {
+		return nil, err
+	}
+	return line, nil
 }
 
 func serveManifest(w io.Writer, root string) {

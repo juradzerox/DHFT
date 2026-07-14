@@ -518,12 +518,21 @@ func startRunningTransferServer(cfg ServerConfig) (*runningTransferServer, error
 
 func (s *runningTransferServer) acceptLoop() {
 	defer close(s.done)
+	connSlots := make(chan struct{}, maxServerConnections)
 	for {
 		conn, err := s.ln.Accept()
 		if err != nil {
 			return
 		}
-		go handleServerConn(conn, s.cfg)
+		select {
+		case connSlots <- struct{}{}:
+			go func() {
+				defer func() { <-connSlots }()
+				handleServerConn(conn, s.cfg)
+			}()
+		default:
+			_ = conn.Close()
+		}
 	}
 }
 
