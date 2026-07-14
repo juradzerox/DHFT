@@ -1162,17 +1162,36 @@ func safeJoin(root, relSlash string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	full := filepath.Join(rootAbs, filepath.FromSlash(clean))
+	rootReal, err := filepath.EvalSymlinks(rootAbs)
+	if err != nil {
+		return "", err
+	}
+	full := filepath.Join(rootReal, filepath.FromSlash(clean))
 	fullAbs, err := filepath.Abs(full)
 	if err != nil {
 		return "", err
 	}
-	rel, err := filepath.Rel(rootAbs, fullAbs)
+	rel, err := filepath.Rel(rootReal, fullAbs)
 	if err != nil {
 		return "", err
 	}
 	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
 		return "", errors.New("path escapes root")
+	}
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	probe := rootReal
+	for i, part := range parts {
+		probe = filepath.Join(probe, part)
+		info, err := os.Lstat(probe)
+		if errors.Is(err, os.ErrNotExist) && i == len(parts)-1 {
+			break
+		}
+		if err != nil {
+			return "", err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "", errors.New("symlinks are not allowed")
+		}
 	}
 	return fullAbs, nil
 }

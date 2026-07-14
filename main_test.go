@@ -78,6 +78,7 @@ func TestSafeJoinRejectsEscapes(t *testing.T) {
 	if _, err := safeJoin(root, "bad\x00name"); err == nil {
 		t.Fatal("expected null byte path to be rejected")
 	}
+	mustWriteFile(t, filepath.Join(root, "folder", "file.txt"), []byte("safe"))
 	got, err := safeJoin(root, "folder/file.txt")
 	if err != nil {
 		t.Fatalf("safe path rejected: %v", err)
@@ -85,6 +86,18 @@ func TestSafeJoinRejectsEscapes(t *testing.T) {
 	want := filepath.Join(root, "folder", "file.txt")
 	if got != want {
 		t.Fatalf("safeJoin returned %q, want %q", got, want)
+	}
+}
+
+func TestSafeJoinRejectsSymlinks(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	mustWriteFile(t, filepath.Join(outside, "secret.txt"), []byte("outside root"))
+	if err := os.Symlink(outside, filepath.Join(root, "link")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := safeJoin(root, "link/secret.txt"); err == nil {
+		t.Fatal("expected symlink path to be rejected")
 	}
 }
 
