@@ -88,6 +88,52 @@ func TestSafeJoinRejectsEscapes(t *testing.T) {
 	}
 }
 
+func TestServeChunkRejectsSymlinkPath(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	mustWriteFile(t, filepath.Join(outside, "secret.txt"), []byte("secret"))
+	if err := os.Symlink(outside, filepath.Join(root, "link")); err != nil {
+		t.Skipf("symlinks are not available: %v", err)
+	}
+
+	var buf bytes.Buffer
+	serveChunk(&buf, root, Command{Path: "link/secret.txt", Length: 6}, nil)
+
+	var resp Response
+	if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.OK {
+		t.Fatalf("expected symlink chunk request to fail, got %+v", resp)
+	}
+	if !strings.Contains(resp.Error, "symlinks") {
+		t.Fatalf("expected symlink error, got %q", resp.Error)
+	}
+}
+
+func TestServeMD5RejectsSymlinkPath(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	mustWriteFile(t, filepath.Join(outside, "secret.txt"), []byte("secret"))
+	if err := os.Symlink(outside, filepath.Join(root, "link")); err != nil {
+		t.Skipf("symlinks are not available: %v", err)
+	}
+
+	var buf bytes.Buffer
+	serveMD5(&buf, root, Command{Path: "link/secret.txt"}, nil)
+
+	var resp Response
+	if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.OK {
+		t.Fatalf("expected symlink md5 request to fail, got %+v", resp)
+	}
+	if !strings.Contains(resp.Error, "symlinks") {
+		t.Fatalf("expected symlink error, got %q", resp.Error)
+	}
+}
+
 func TestLocalTransferEndToEnd(t *testing.T) {
 	source := t.TempDir()
 	dest := t.TempDir()

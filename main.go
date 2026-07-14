@@ -398,6 +398,10 @@ func serveChunk(w io.Writer, root string, cmd Command, stats *TransferStats) {
 		_ = writeJSON(w, Response{OK: false, Error: err.Error()})
 		return
 	}
+	if err := rejectSymlinkPath(root, full); err != nil {
+		_ = writeJSON(w, Response{OK: false, Error: err.Error()})
+		return
+	}
 
 	f, err := os.Open(full)
 	if err != nil {
@@ -435,6 +439,10 @@ func serveChunk(w io.Writer, root string, cmd Command, stats *TransferStats) {
 func serveMD5(w io.Writer, root string, cmd Command, stats *TransferStats) {
 	full, err := safeJoin(root, cmd.Path)
 	if err != nil {
+		_ = writeJSON(w, Response{OK: false, Error: err.Error()})
+		return
+	}
+	if err := rejectSymlinkPath(root, full); err != nil {
 		_ = writeJSON(w, Response{OK: false, Error: err.Error()})
 		return
 	}
@@ -1175,6 +1183,39 @@ func safeJoin(root, relSlash string) (string, error) {
 		return "", errors.New("path escapes root")
 	}
 	return fullAbs, nil
+}
+
+func rejectSymlinkPath(root, full string) error {
+	rootAbs, err := filepath.Abs(root)
+	if err != nil {
+		return err
+	}
+	fullAbs, err := filepath.Abs(full)
+	if err != nil {
+		return err
+	}
+	rel, err := filepath.Rel(rootAbs, fullAbs)
+	if err != nil {
+		return err
+	}
+	if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return errors.New("path escapes root")
+	}
+	current := rootAbs
+	for _, part := range strings.Split(rel, string(os.PathSeparator)) {
+		if part == "" || part == "." {
+			continue
+		}
+		current = filepath.Join(current, part)
+		info, err := os.Lstat(current)
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return errors.New("symlinks are not allowed")
+		}
+	}
+	return nil
 }
 
 func loadState(path string, chunkSize int64) (*TransferState, error) {
