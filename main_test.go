@@ -515,6 +515,59 @@ func TestClientGUIStartCompletesDownload(t *testing.T) {
 	assertFileEqual(t, filepath.Join(source, "client-gui.txt"), filepath.Join(dest, "client-gui.txt"))
 }
 
+func TestSecureGUIHandlerRequiresTokenAndSameOrigin(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/start", func(w http.ResponseWriter, r *http.Request) {
+		writeAPIJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})
+	ts := httptest.NewServer(secureGUIHandler(mux, "test-token"))
+	defer ts.Close()
+
+	payload := strings.NewReader(`{"ok":true}`)
+	resp, err := http.Post(ts.URL+"/api/start", "application/json", payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusForbidden {
+		resp.Body.Close()
+		t.Fatalf("missing token status = %s, want 403 Forbidden", resp.Status)
+	}
+	resp.Body.Close()
+
+	req, err := http.NewRequest(http.MethodPost, ts.URL+"/api/start", strings.NewReader(`{"ok":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-DHFT-GUI-Token", "test-token")
+	req.Header.Set("Origin", "https://evil.example")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusForbidden {
+		resp.Body.Close()
+		t.Fatalf("cross-origin status = %s, want 403 Forbidden", resp.Status)
+	}
+	resp.Body.Close()
+
+	req, err = http.NewRequest(http.MethodPost, ts.URL+"/api/start", strings.NewReader(`{"ok":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-DHFT-GUI-Token", "test-token")
+	req.Header.Set("Origin", ts.URL)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("authorized same-origin status = %s, want 200 OK", resp.Status)
+	}
+}
+
 func mustWriteFile(t *testing.T, path string, data []byte) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {

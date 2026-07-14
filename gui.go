@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -98,7 +100,7 @@ func runServerGUI(args []string) error {
 			http.NotFound(w, r)
 			return
 		}
-		writeHTML(w, serverGUIHTML)
+		writeGUIHTML(w, serverGUIHTML)
 	})
 	mux.HandleFunc("/api/status", state.handleStatus)
 	mux.HandleFunc("/api/start", state.handleStart)
@@ -123,7 +125,7 @@ func runClientGUI(args []string) error {
 			http.NotFound(w, r)
 			return
 		}
-		writeHTML(w, clientGUIHTML)
+		writeGUIHTML(w, clientGUIHTML)
 	})
 	mux.HandleFunc("/api/status", state.handleStatus)
 	mux.HandleFunc("/api/start", state.handleStart)
@@ -139,12 +141,17 @@ func serveGUI(name, listen string, open bool, mux http.Handler) error {
 	if err != nil {
 		return err
 	}
-	url := "http://" + ln.Addr().String()
+	token, err := newGUIToken()
+	if err != nil {
+		_ = ln.Close()
+		return err
+	}
+	url := "http://" + ln.Addr().String() + "/#token=" + token
 	fmt.Printf("DHFT %s GUI: %s\n", name, url)
 	if open {
 		_ = openBrowser(url)
 	}
-	return http.Serve(ln, mux)
+	return http.Serve(ln, secureGUIHandler(mux, token))
 }
 
 func registerCommonGUIRoutes(mux *http.ServeMux) {
@@ -547,6 +554,42 @@ func guiStatsFromSnapshot(s StatsSnapshot) guiStatsPayload {
 	}
 }
 
+func newGUIToken() (string, error) {
+	var b [32]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
+func secureGUIHandler(next http.Handler, token string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			if !isSameOriginGUIRequest(r) {
+				writeAPIError(w, http.StatusForbidden, "forbidden")
+				return
+			}
+			if r.Header.Get("X-DHFT-GUI-Token") != token {
+				writeAPIError(w, http.StatusForbidden, "forbidden")
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func isSameOriginGUIRequest(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	return origin == "http://"+r.Host || origin == "https://"+r.Host
+}
+
+func writeGUIHTML(w http.ResponseWriter, page string) {
+	writeHTML(w, page)
+}
+
 func writeHTML(w http.ResponseWriter, html string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write([]byte(html))
@@ -701,6 +744,7 @@ button:disabled { cursor: not-allowed; opacity: 0.55; }
 const guiSharedJS = `
 let lastStats = null;
 let lastAt = 0;
+function guiToken() { return new URLSearchParams(window.location.hash.slice(1)).get("token") || ""; }
 
 function $(id) { return document.getElementById(id); }
 
@@ -728,7 +772,7 @@ function rememberStats(stats) {
 async function postJSON(url, body = {}) {
   const res = await fetch(url, {
     method: "POST",
-    headers: {"Content-Type": "application/json"},
+    headers: {"Content-Type": "application/json", "X-DHFT-GUI-Token": guiToken()},
     body: JSON.stringify(body)
   });
   const data = await res.json().catch(() => ({}));
@@ -831,7 +875,7 @@ async function stopServer() {
   try { await postJSON("/api/stop"); await refresh(); } catch (err) { showError(err.message); }
 }
 async function refresh() {
-  const res = await fetch("/api/status");
+  const res = await fetch("/api/status", {headers: {"X-DHFT-GUI-Token": guiToken()}});
   const data = await res.json();
   const stats = data.stats || {};
   $("runningPill").textContent = data.running ? "Running" : "Stopped";
@@ -957,7 +1001,7 @@ async function stopClient() {
   try { await postJSON("/api/stop"); await refresh(); } catch (err) { showError(err.message); }
 }
 async function refresh() {
-  const res = await fetch("/api/status");
+  const res = await fetch("/api/status", {headers: {"X-DHFT-GUI-Token": guiToken()}});
   const data = await res.json();
   const stats = data.stats || {};
   const total = Number(data.total_bytes || 0);
